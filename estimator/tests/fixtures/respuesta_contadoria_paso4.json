@@ -1,0 +1,10 @@
+{
+  "estimation": "## Sistema de Ejecución de Procesos Contables y Laborales\n\n### Task Breakdown\n\n| Task | Hours | Cost (EUR) |\n|------|------:|------------|\n| Análisis de requisitos y diseño técnico del sistema | 20 | 1,250 |\n| Diseño de la base de datos para gestión de empresas y procesos | 16 | 1,000 |\n| Implementación de la lógica de identificación de empresas y procesos | 24 | 1,500 |\n| Desarrollo del módulo de captura de datos faltantes | 20 | 1,250 |\n| Generación de reportes de estado: completado, pendiente, y reanudación | 16 | 1,000 |\n| Implementación del primer proceso de Finanzas | 24 | 1,500 |\n| Desarrollo de la interfaz de usuario para interacción con el sistema | 28 | 1,750 |\n| Pruebas y validación del sistema (unitarias y de integración) | 20 | 1,250 |\n| Documentación técnica y del usuario final | 12 | 750 |\n| Despliegue del sistema y puesta en producción | 10 | 625 |\n| Soporte operativo mensual (6 horas al mes durante 3 meses) | 18 | 1,125 |\n\n### Totals\n\n- **Total hours:**  288\n- **Total cost:** 18,000 EUR\n\n### Recommended Team\n\n- 1 Senior Backend Developer (lead)\n- 1 Mid-level Full-Stack Developer\n- 1 UI/UX Designer (parte del proyecto, primeras 4 semanas)\n- 1 QA Engineer (parte del proyecto, últimas 3 semanas)\n\n### Estimated Duration\n\n**12 semanas** con un equipo central de desarrollo de dos personas y soporte de diseño y QA.",
+  "model": "gpt-4o-mini-2024-07-18",
+  "provider": "openai",
+  "usage": {
+    "input_tokens": 1536,
+    "output_tokens": 369,
+    "total_tokens": 1905
+  }
+}
