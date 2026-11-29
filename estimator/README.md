@@ -2,6 +2,47 @@
 
 Servicio de estimacion de proyectos de software impulsado por IA, utilizando una arquitectura **Cache Augmented Generation (CAG)**.
 
+## Sesión 3 · Probar el chat con historial y streaming
+
+Desde la carpeta `estimator/`, configura el proveedor como en la sesión 2.
+Con la clave en el archivo local `.env`, ejecuta:
+
+```powershell
+uv sync --locked --link-mode copy
+uv run --locked streamlit run streamlit_app.py
+```
+
+Si guardas la clave en Infisical, inicia el chat con
+`infisical run --env=dev --path=/ -- uv run --locked streamlit run streamlit_app.py`.
+Abre la dirección local que muestra Streamlit. El chat llama al servicio de
+estimación con el mismo prompt y los mismos ejemplos CAG que la API. Cada
+sesión conserva sus turnos completos y los envía en orden en las consultas
+de seguimiento.
+
+**Transcripción de prueba (ficticia).** «Reunión del proyecto Lumbre. Queremos
+un catálogo interno de libros. Acordamos tres partidas cerradas: listado de
+libros (6 horas), buscador por autor (10 horas) y exportación CSV (4 horas).
+Una persona de desarrollo a 62,50 EUR/hora. Sin otras partidas. Presenta las
+horas y el coste por partida y los totales en español».
+
+**Segundo turno.** «Retira la exportación CSV. Mantén el nombre del proyecto,
+las horas y la tarifa de las otras dos partidas. Recalcula el total en euros».
+
+Observa que la estimación se escribe por partes. Los totales de control son
+20 horas y 1.250 EUR para el primer alcance, y 16 horas y 1.000 EUR tras
+el ajuste. Ambos intercambios deben permanecer visibles en el chat.
+Para repetir las pruebas automáticas con respuestas simuladas y sin claves
+reales, ejecuta `uv run --locked pytest -q`.
+
+**Comprobación del 29 de noviembre de 2026.** En el navegador, un proveedor
+local de prueba permitió observar el título del presupuesto mientras todavía
+se esperaba el total y comprobar los cuatro mensajes tras el ajuste. En
+una comprobación adicional con `gpt-4o-mini`, el seguimiento partió del
+presupuesto de control de 20 horas y 1.250 EUR. El modelo conservó el nombre
+Lumbre y devolvió 6 h / 375 EUR por el listado y 10 h / 625 EUR por el
+buscador. Llegaron 150 fragmentos: el primero a los 1,14 s y el último turno
+terminó a los 3,08 s. Son los tiempos observados en esa consulta.
+
 ## Que es CAG y por que lo usamos
 
 CAG (Cache Augmented Generation) es un patron de arquitectura donde el contexto relevante se inyecta directamente en el prompt del LLM como texto estatico. En esta fase del proyecto, las estimaciones de referencia se incluyen como ejemplos dentro del prompt del sistema, sin necesidad de una base de datos vectorial ni busqueda semantica.

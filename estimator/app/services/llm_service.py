@@ -1,6 +1,10 @@
-import structlog
+from collections.abc import Generator, Iterator
+from contextlib import closing
 
-from app.config import get_settings
+import structlog
+from pydantic import ValidationError
+
+from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
 
 log = structlog.get_logger()
@@ -61,6 +65,85 @@ def generate_estimation(transcription: str) -> dict:
     except Exception as exc:
         log.error("llm_call_failed", error=str(exc), provider=settings.LLM_PROVIDER)
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
+
+
+def stream_estimation(messages: list[dict[str, str]]) -> Iterator[str]:
+    """Yield incremental text for the conversation or raise if it did not finish."""
+    try:
+        settings = get_settings()
+    except ValidationError:
+        raise LLMServiceError(
+            "Revisa el proveedor, el modelo y su clave en la configuración."
+        ) from None
+
+    try:
+        system = build_system_prompt()
+        if settings.LLM_PROVIDER == "openai":
+            chunks = _stream_openai(settings, system, messages)
+        else:
+            chunks = _stream_anthropic(settings, system, messages)
+
+        has_text = False
+        with closing(chunks):
+            for chunk in chunks:
+                if chunk.strip():
+                    has_text = True
+                yield chunk
+        if not has_text:
+            raise LLMServiceError("El proveedor devolvió una respuesta vacía.")
+    except LLMServiceError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — provider errors may contain credentials or prompt text.
+        log.warning("llm_stream_failed", error_type=type(exc).__name__)
+        raise LLMServiceError("No se pudo completar la respuesta del modelo.") from None
+
+
+def _stream_openai(
+    settings: Settings, system: str, messages: list[dict[str, str]]
+) -> Generator[str, None, None]:
+    from openai import OpenAI
+
+    with (
+        OpenAI(api_key=settings.OPENAI_API_KEY) as client,
+        client.chat.completions.create(
+            model=settings.LLM_MODEL,
+            messages=[{"role": "system", "content": system}, *messages],
+            max_tokens=MAX_TOKENS,
+            stream=True,
+        ) as stream,
+    ):
+        finish_reason = None
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            if choice.delta.content:
+                yield choice.delta.content
+            if choice.finish_reason is not None:
+                finish_reason = choice.finish_reason
+        if finish_reason != "stop":
+            raise LLMServiceError("El modelo no completó la respuesta.")
+
+
+def _stream_anthropic(
+    settings: Settings, system: str, messages: list[dict[str, str]]
+) -> Generator[str, None, None]:
+    from anthropic import Anthropic
+
+    with (
+        Anthropic(api_key=settings.ANTHROPIC_API_KEY) as client,
+        client.messages.stream(
+            model=settings.LLM_MODEL, system=system, messages=messages, max_tokens=MAX_TOKENS
+        ) as stream,
+    ):
+        stop_reason = None
+        for event in stream:
+            if event.type == "text" and event.text:
+                yield event.text
+            elif event.type == "message_stop":
+                stop_reason = event.message.stop_reason
+        if stop_reason not in {"end_turn", "stop_sequence"}:
+            raise LLMServiceError("El modelo no completó la respuesta.")
 
 
 def _call_openai(messages: list[dict]) -> dict:
