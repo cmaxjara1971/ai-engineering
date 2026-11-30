@@ -2,7 +2,7 @@
 
 Servicio de estimacion de proyectos de software impulsado por IA, utilizando una arquitectura **Cache Augmented Generation (CAG)**.
 
-## Sesión 3 · Probar el chat con historial y streaming
+## Sesión 3 · Chat, historial, streaming y panel de diagnóstico
 
 Desde la carpeta `estimator/`, configura el proveedor como en la sesión 2.
 Con la clave en el archivo local `.env`, ejecuta:
@@ -42,6 +42,37 @@ presupuesto de control de 20 horas y 1.250 EUR. El modelo conservó el nombre
 Lumbre y devolvió 6 h / 375 EUR por el listado y 10 h / 625 EUR por el
 buscador. Llegaron 150 fragmentos: el primero a los 1,14 s y el último turno
 terminó a los 3,08 s. Son los tiempos observados en esa consulta.
+
+### Nivel 3 · Inspeccionar la última respuesta completada
+
+En la barra lateral, abre **Prompt de sistema activo** y **Ejemplos CAG** para
+ver en modo de solo lectura las instrucciones y los ejemplos que se envían al
+modelo. Después de recibir una estimación, el panel muestra el modelo devuelto
+por el proveedor, los tokens de entrada y salida y el tiempo hasta completar
+el streaming. Los tokens de entrada abarcan el contexto completo de la llamada,
+incluido el historial cuando lo hay. El panel se actualiza al finalizar cada
+respuesta. Si el flujo se interrumpe, el chat muestra el error y el panel sigue
+identificando la última respuesta completada en esa sesión.
+
+### Método reutilizable para Codex, Claude Code y Grok
+
+1. **Traducir el enunciado en criterios observables.** Define qué debe ver quien
+   usa el chat y qué debe ocurrir si el proveedor entrega un flujo incompleto.
+   Usa el [enunciado del taller de LIDR](https://training.lidr.co/posts/ai-engineering-202611-%E2%9C%8D%EF%B8%8F-ejercicio-wrapper-de-interfaz-conversacional-%F0%9F%94%B4)
+   para fijar el alcance de la entrega.
+2. **Reutilizar el contexto y aislar las API de proveedores.** La vista toma el
+   prompt y los ejemplos de los mismos constructores que el estimador.
+   Cada adaptador interpreta sus eventos y entrega texto incremental y
+   métricas con un formato común. La interfaz conserva el estado por sesión.
+3. **Medir en el punto donde ocurre el trabajo.** Usa el modelo y los tokens
+   informados en el mismo flujo. Mide el tiempo total con un reloj monotónico
+   y muestra «No disponible» cuando el proveedor omite el conteo. La
+   instrumentación no hace una segunda llamada ni expone credenciales.
+4. **Probar el comportamiento y conservar la evidencia.** Simula los eventos
+   HTTP de ambos SDK y comprueba el panel con el cliente de pruebas de
+   Streamlit. Incluye flujos completos, truncados, interrumpidos y sin
+   métricas de tokens. Ejecuta `uv run --locked pytest -q` y vincula el
+   commit exacto con la ejecución de CI correspondiente.
 
 ## Que es CAG y por que lo usamos
 

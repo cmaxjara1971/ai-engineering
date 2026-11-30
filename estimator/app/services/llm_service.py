@@ -1,5 +1,7 @@
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
+from dataclasses import dataclass
+from time import perf_counter
 
 import structlog
 from pydantic import ValidationError
@@ -14,6 +16,16 @@ MAX_TOKENS = 4000
 
 class LLMServiceError(Exception):
     """Raised when the LLM provider call fails."""
+
+
+@dataclass
+class StreamMetrics:
+    """Metadata from a completed stream, with unreported values left unset."""
+
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    elapsed_seconds: float = 0.0
 
 
 def build_system_prompt() -> str:
@@ -67,8 +79,12 @@ def generate_estimation(transcription: str) -> dict:
         raise LLMServiceError(f"LLM call failed: {exc}") from exc
 
 
-def stream_estimation(messages: list[dict[str, str]]) -> Iterator[str]:
-    """Yield incremental text for the conversation or raise if it did not finish."""
+def stream_estimation(
+    messages: list[dict[str, str]],
+    *,
+    on_metrics: Callable[[StreamMetrics], None] | None = None,
+) -> Iterator[str]:
+    """Yield text and report metrics once the full response has been received."""
     try:
         settings = get_settings()
     except ValidationError:
@@ -76,12 +92,14 @@ def stream_estimation(messages: list[dict[str, str]]) -> Iterator[str]:
             "Revisa el proveedor, el modelo y su clave en la configuración."
         ) from None
 
+    system = build_system_prompt()
+    metrics = StreamMetrics()
+    started_at = perf_counter()
     try:
-        system = build_system_prompt()
         if settings.LLM_PROVIDER == "openai":
-            chunks = _stream_openai(settings, system, messages)
+            chunks = _stream_openai(settings, system, messages, metrics)
         else:
-            chunks = _stream_anthropic(settings, system, messages)
+            chunks = _stream_anthropic(settings, system, messages, metrics)
 
         has_text = False
         with closing(chunks):
@@ -96,10 +114,13 @@ def stream_estimation(messages: list[dict[str, str]]) -> Iterator[str]:
     except Exception as exc:  # noqa: BLE001 — provider errors may contain credentials or prompt text.
         log.warning("llm_stream_failed", error_type=type(exc).__name__)
         raise LLMServiceError("No se pudo completar la respuesta del modelo.") from None
+    metrics.elapsed_seconds = perf_counter() - started_at
+    if on_metrics is not None:
+        on_metrics(metrics)
 
 
 def _stream_openai(
-    settings: Settings, system: str, messages: list[dict[str, str]]
+    settings: Settings, system: str, messages: list[dict[str, str]], metrics: StreamMetrics
 ) -> Generator[str, None, None]:
     from openai import OpenAI
 
@@ -110,10 +131,16 @@ def _stream_openai(
             messages=[{"role": "system", "content": system}, *messages],
             max_tokens=MAX_TOKENS,
             stream=True,
+            stream_options={"include_usage": True},
         ) as stream,
     ):
         finish_reason = None
         for chunk in stream:
+            if chunk.model:
+                metrics.model = chunk.model
+            if chunk.usage is not None:
+                metrics.input_tokens = chunk.usage.prompt_tokens
+                metrics.output_tokens = chunk.usage.completion_tokens
             if not chunk.choices:
                 continue
             choice = chunk.choices[0]
@@ -126,7 +153,7 @@ def _stream_openai(
 
 
 def _stream_anthropic(
-    settings: Settings, system: str, messages: list[dict[str, str]]
+    settings: Settings, system: str, messages: list[dict[str, str]], metrics: StreamMetrics
 ) -> Generator[str, None, None]:
     from anthropic import Anthropic
 
@@ -141,7 +168,16 @@ def _stream_anthropic(
             if event.type == "text" and event.text:
                 yield event.text
             elif event.type == "message_stop":
-                stop_reason = event.message.stop_reason
+                message = event.message
+                stop_reason = message.stop_reason
+                metrics.model = message.model
+                usage = message.usage
+                metrics.input_tokens = (
+                    usage.input_tokens
+                    + (usage.cache_creation_input_tokens or 0)
+                    + (usage.cache_read_input_tokens or 0)
+                )
+                metrics.output_tokens = usage.output_tokens
         if stop_reason not in {"end_turn", "stop_sequence"}:
             raise LLMServiceError("El modelo no completó la respuesta.")
 

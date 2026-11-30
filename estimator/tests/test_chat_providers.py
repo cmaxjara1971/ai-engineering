@@ -24,7 +24,7 @@ def openai_chunk(texto, motivo=None):
             "id": "chat-1",
             "object": "chat.completion.chunk",
             "created": 1,
-            "model": "prueba",
+            "model": "modelo-real",
             "choices": [{"index": 0, "delta": {"content": texto}, "finish_reason": motivo}],
         }
     )
@@ -40,6 +40,17 @@ def fragmentos_http(proveedor, final):
         yield openai_chunk("12 h\n")
         if final != "sin_fin":
             yield openai_chunk(None, "length" if final == "truncado" else "stop")
+            if final != "sin_uso":
+                yield sse(
+                    {
+                        "id": "chat-1",
+                        "object": "chat.completion.chunk",
+                        "created": 1,
+                        "model": "modelo-real",
+                        "choices": [],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+                    }
+                )
             yield b"data: [DONE]\n\n"
     else:
         yield anthropic_event(
@@ -48,7 +59,7 @@ def fragmentos_http(proveedor, final):
                 "id": "msg-1",
                 "role": "assistant",
                 "type": "message",
-                "model": "prueba",
+                "model": "modelo-real",
                 "content": [],
                 "usage": {"input_tokens": 3, "output_tokens": 0},
                 "stop_reason": None,
@@ -71,8 +82,15 @@ def fragmentos_http(proveedor, final):
             yield anthropic_event("message_stop")
 
 
-@pytest.mark.parametrize("proveedor", ["openai", "anthropic"])
-@pytest.mark.parametrize("final", ["completo", "truncado", "sin_fin", "cancelado"])
+@pytest.mark.parametrize(
+    ("proveedor", "final"),
+    [
+        (proveedor, final)
+        for proveedor in ("openai", "anthropic")
+        for final in ("completo", "truncado", "sin_fin", "cancelado")
+    ]
+    + [("openai", "sin_uso")],
+)
 def test_stream_del_sdk(monkeypatch, proveedor, final):
     historial = [
         {"role": "user", "content": "Estima un sitio web."},
@@ -99,6 +117,7 @@ def test_stream_del_sdk(monkeypatch, proveedor, final):
         system = llm_service.build_system_prompt()
         if proveedor == "openai":
             assert payload["messages"] == [{"role": "system", "content": system}, *historial]
+            assert payload["stream_options"] == {"include_usage": True}
         else:
             assert payload["system"] == system and payload["messages"] == historial
         return respuesta
@@ -115,16 +134,26 @@ def test_stream_del_sdk(monkeypatch, proveedor, final):
     )
     monkeypatch.setattr(llm_service, "get_settings", lambda: ajustes)
 
-    stream = llm_service.stream_estimation(historial)
+    metricas = []
+    stream = llm_service.stream_estimation(historial, on_metrics=metricas.append)
     assert next(stream) == "Estimación: "
+    assert not metricas
     assert not any(b"12 h" in fragmento for fragmento in consumidos)
     if final == "cancelado":
         stream.close()
     else:
         assert next(stream) == "12 h\n"
-        if final == "completo":
+        if final in {"completo", "sin_uso"}:
             assert list(stream) == []
         else:
             with pytest.raises(llm_service.LLMServiceError):
                 next(stream)
     assert respuesta.is_closed and http.is_closed
+    if final in {"completo", "sin_uso"}:
+        (resultado,) = metricas
+        assert resultado.model == "modelo-real"
+        assert resultado.input_tokens == (None if final == "sin_uso" else 3)
+        assert resultado.output_tokens == (None if final == "sin_uso" else 4)
+        assert resultado.elapsed_seconds >= 0
+    else:
+        assert not metricas
