@@ -1,24 +1,49 @@
-from pydantic import BaseModel, Field
+from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ProjectType(str, Enum):
+    MOBILE_APP = "mobile_app"
+    WEB_SAAS = "web_saas"
+    INTERNAL_TOOL = "internal_tool"
+    DATA_PIPELINE = "data_pipeline"
+
+
+class DetailLevel(str, Enum):
+    SUMMARY = "summary"
+    MEDIUM = "medium"
+    DETAILED = "detailed"
+
+
+class OutputFormat(str, Enum):
+    PHASES_TABLE = "phases_table"
+    LINE_ITEMS = "line_items"
+    NARRATIVE = "narrative"
+
+
+class ReferenceProject(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=500)
+    hours: int = Field(gt=0)
 
 
 class EstimationRequest(BaseModel):
-    """Incoming request containing a meeting transcription to estimate."""
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    transcription: str = Field(..., min_length=50, description="Meeting transcription text")
+    description: str = Field(min_length=20, max_length=2000)
+    project_type: ProjectType
+    detail_level: DetailLevel
+    output_format: OutputFormat
+    reference_projects: list[ReferenceProject] | None = Field(default=None, max_length=5)
 
 
-class TokenUsage(BaseModel):
-    """Token consumption details from the LLM call."""
-
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
+PromptVersion = Literal["v1", "v2"]
 
 
 class EstimationResponse(BaseModel):
-    """Response containing the generated estimation and metadata."""
-
-    estimation: str = Field(..., description="Generated software estimation in markdown")
-    model: str = Field(..., description="LLM model used")
-    provider: str = Field(..., description="LLM provider used")
-    usage: TokenUsage
+    text: str = Field(min_length=1, pattern=r"\S")
+    prompt_version: PromptVersion

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
+from app.prompts.loader import environment
 
 log = structlog.get_logger()
 
@@ -29,54 +30,37 @@ class StreamMetrics:
 
 
 def build_system_prompt() -> str:
-    """Construct the system prompt with role definition and reference examples."""
-    examples_text = format_examples_for_prompt(ESTIMATION_EXAMPLES)
-    return (
-        "You are a senior software consultant with 15+ years of experience in project "
-        "estimation. Your task is to produce a detailed software project estimation based "
-        "on a meeting transcription provided by the user.\n\n"
-        "Below are reference estimations from previous projects. Use them as a guide for "
-        "structure, level of detail, and realistic pricing. Adapt the content to match the "
-        "specific project described in the transcription.\n\n"
-        "Your output MUST follow this exact format:\n"
-        "- Project title as an H2 heading\n"
-        "- A task breakdown table with columns: Task, Hours, Cost (EUR)\n"
-        "- Total hours\n"
-        "- Total cost in EUR\n"
-        "- Recommended team composition\n"
-        "- Estimated duration in weeks\n\n"
-        "Use a developer rate of approximately 62.50 EUR/hour (500 EUR/day) and a designer "
-        "rate of approximately 50 EUR/hour (400 EUR/day). Provide realistic, well-justified "
-        "numbers.\n\n"
-        f"{examples_text}"
+    """Keep the streaming interface from session 3 available to existing callers."""
+    return environment.get_template("chat/system.j2").render(
+        examples=format_examples_for_prompt(ESTIMATION_EXAMPLES)
     )
 
 
-def generate_estimation(transcription: str) -> dict:
-    """Generate a software estimation from a meeting transcription using the configured LLM."""
+def generate_estimation(system_prompt: str, user_message: str) -> str:
+    """Send the two rendered messages through the configured provider."""
     settings = get_settings()
-    system_prompt = build_system_prompt()
-
     log.info("generating_estimation", provider=settings.LLM_PROVIDER, model=settings.LLM_MODEL)
-
     try:
         if settings.LLM_PROVIDER == "openai":
-            return _call_openai(
+            text = _call_openai(
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": transcription},
+                    {"role": "user", "content": user_message},
                 ],
             )
         else:
-            return _call_anthropic(
-                system=system_prompt,
-                user_message=transcription,
-            )
+            text = _call_anthropic(system=system_prompt, user_message=user_message)
     except LLMServiceError:
         raise
-    except Exception as exc:
-        log.error("llm_call_failed", error=str(exc), provider=settings.LLM_PROVIDER)
-        raise LLMServiceError(f"LLM call failed: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 — provider errors can contain credentials or user data.
+        log.warning(
+            "llm_call_failed", error_type=type(exc).__name__, provider=settings.LLM_PROVIDER
+        )
+        raise LLMServiceError("No se pudo obtener la estimación del proveedor.") from None
+
+    if not text or not text.strip():
+        raise LLMServiceError("El proveedor devolvió una respuesta vacía.")
+    return text
 
 
 def stream_estimation(
@@ -182,67 +166,47 @@ def _stream_anthropic(
             raise LLMServiceError("El modelo no completó la respuesta.")
 
 
-def _call_openai(messages: list[dict]) -> dict:
-    """Send a chat completion request to the OpenAI API."""
+def _call_openai(messages: list[dict[str, str]]) -> str:
     from openai import OpenAI
 
     settings = get_settings()
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    with OpenAI(api_key=settings.OPENAI_API_KEY) as client:
+        response = client.chat.completions.create(
+            model=settings.LLM_MODEL,
+            messages=messages,
+            max_tokens=MAX_TOKENS,
+        )
 
-    response = client.chat.completions.create(
-        model=settings.LLM_MODEL,
-        messages=messages,
-        max_tokens=MAX_TOKENS,
-    )
-
-    usage = response.usage
-    log.info(
-        "llm_response_received",
-        provider="openai",
-        input_tokens=usage.prompt_tokens,
-        output_tokens=usage.completion_tokens,
-    )
-
-    return {
-        "estimation": response.choices[0].message.content,
-        "model": response.model,
-        "provider": "openai",
-        "usage": {
-            "input_tokens": usage.prompt_tokens,
-            "output_tokens": usage.completion_tokens,
-            "total_tokens": usage.total_tokens,
-        },
-    }
+    if not response.choices or response.choices[0].finish_reason != "stop":
+        raise LLMServiceError("El modelo no completó la respuesta.")
+    if response.usage is not None:
+        log.info(
+            "llm_response_received",
+            provider="openai",
+            input_tokens=response.usage.prompt_tokens,
+            output_tokens=response.usage.completion_tokens,
+        )
+    return response.choices[0].message.content or ""
 
 
-def _call_anthropic(system: str, user_message: str) -> dict:
-    """Send a message request to the Anthropic API."""
+def _call_anthropic(system: str, user_message: str) -> str:
     from anthropic import Anthropic
 
     settings = get_settings()
-    client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+    with Anthropic(api_key=settings.ANTHROPIC_API_KEY) as client:
+        response = client.messages.create(
+            model=settings.LLM_MODEL,
+            max_tokens=MAX_TOKENS,
+            system=system,
+            messages=[{"role": "user", "content": user_message}],
+        )
 
-    response = client.messages.create(
-        model=settings.LLM_MODEL,
-        max_tokens=MAX_TOKENS,
-        system=system,
-        messages=[{"role": "user", "content": user_message}],
-    )
-
+    if response.stop_reason not in {"end_turn", "stop_sequence"}:
+        raise LLMServiceError("El modelo no completó la respuesta.")
     log.info(
         "llm_response_received",
         provider="anthropic",
         input_tokens=response.usage.input_tokens,
         output_tokens=response.usage.output_tokens,
     )
-
-    return {
-        "estimation": response.content[0].text,
-        "model": response.model,
-        "provider": "anthropic",
-        "usage": {
-            "input_tokens": response.usage.input_tokens,
-            "output_tokens": response.usage.output_tokens,
-            "total_tokens": response.usage.input_tokens + response.usage.output_tokens,
-        },
-    }
+    return "".join(block.text for block in response.content if block.type == "text")

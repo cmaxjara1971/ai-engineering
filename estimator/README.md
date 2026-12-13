@@ -1,213 +1,135 @@
-# Estimator CAG - Servicio de Estimacion de Software con IA
+# Sesión 4 · Del chat a la interfaz de producto
 
-Servicio de estimacion de proyectos de software impulsado por IA, utilizando una arquitectura **Cache Augmented Generation (CAG)**.
+El estimador convierte una descripción y tres opciones en un presupuesto de software.
+Streamlit envía el formulario a FastAPI. El servicio valida los datos, renderiza dos
+mensajes con Jinja2 y devuelve el texto de la estimación y la versión del prompt.
 
-## Sesión 3 · Chat, historial, streaming y panel de diagnóstico
+[Enunciado del taller](https://training.lidr.co/posts/108229108) · [Punto de partida de la sesión 3](https://github.com/cmaxjara1971/ai-engineering/tree/2dba82c61500a89fbbc20cf43474db683fafb142/estimator)
 
-Desde la carpeta `estimator/`, configura el proveedor como en la sesión 2.
-Con la clave en el archivo local `.env`, ejecuta:
+## Instalar y ejecutar las pruebas
 
-```powershell
-uv sync --locked --link-mode copy
-uv run --locked streamlit run streamlit_app.py
-```
-
-Si guardas la clave en Infisical, inicia el chat con
-`infisical run --env=dev --path=/ -- uv run --locked streamlit run streamlit_app.py`.
-Abre la dirección local que muestra Streamlit. El chat llama al servicio de
-estimación con el mismo prompt y los mismos ejemplos CAG que la API. Cada
-sesión conserva sus turnos completos y los envía en orden en las consultas
-de seguimiento.
-
-**Transcripción de prueba (ficticia).** «Reunión del proyecto Lumbre. Queremos
-un catálogo interno de libros. Acordamos tres partidas cerradas: listado de
-libros (6 horas), buscador por autor (10 horas) y exportación CSV (4 horas).
-Una persona de desarrollo a 62,50 EUR/hora. Sin otras partidas. Presenta las
-horas y el coste por partida y los totales en español».
-
-**Segundo turno.** «Retira la exportación CSV. Mantén el nombre del proyecto,
-las horas y la tarifa de las otras dos partidas. Recalcula el total en euros».
-
-Observa que la estimación se escribe por partes. Los totales de control son
-20 horas y 1.250 EUR para el primer alcance, y 16 horas y 1.000 EUR tras
-el ajuste. Ambos intercambios deben permanecer visibles en el chat.
-Para repetir las pruebas automáticas con respuestas simuladas y sin claves
-reales, ejecuta `uv run --locked pytest -q`.
-
-**Comprobación del 29 de noviembre de 2026.** En el navegador, un proveedor
-local de prueba permitió observar el título del presupuesto mientras todavía
-se esperaba el total y comprobar los cuatro mensajes tras el ajuste. En
-una comprobación adicional con `gpt-4o-mini`, el seguimiento partió del
-presupuesto de control de 20 horas y 1.250 EUR. El modelo conservó el nombre
-Lumbre y devolvió 6 h / 375 EUR por el listado y 10 h / 625 EUR por el
-buscador. Llegaron 150 fragmentos: el primero a los 1,14 s y el último turno
-terminó a los 3,08 s. Son los tiempos observados en esa consulta.
-
-### Nivel 3 · Inspeccionar la última respuesta completada
-
-En la barra lateral, abre **Prompt de sistema activo** y **Ejemplos CAG** para
-ver en modo de solo lectura las instrucciones y los ejemplos que se envían al
-modelo. Después de recibir una estimación, el panel muestra el modelo devuelto
-por el proveedor, los tokens de entrada y salida y el tiempo hasta completar
-el streaming. Los tokens de entrada abarcan el contexto completo de la llamada,
-incluido el historial cuando lo hay. El panel se actualiza al finalizar cada
-respuesta. Si el flujo se interrumpe, el chat muestra el error y el panel sigue
-identificando la última respuesta completada en esa sesión.
-
-### Método reutilizable para Codex, Claude Code y Grok
-
-1. **Traducir el enunciado en criterios observables.** Define qué debe ver quien
-   usa el chat y qué debe ocurrir si el proveedor entrega un flujo incompleto.
-   Usa el [enunciado del taller de LIDR](https://training.lidr.co/posts/ai-engineering-202611-%E2%9C%8D%EF%B8%8F-ejercicio-wrapper-de-interfaz-conversacional-%F0%9F%94%B4)
-   para fijar el alcance de la entrega.
-2. **Reutilizar el contexto y aislar las API de proveedores.** La vista toma el
-   prompt y los ejemplos de los mismos constructores que el estimador.
-   Cada adaptador interpreta sus eventos y entrega texto incremental y
-   métricas con un formato común. La interfaz conserva el estado por sesión.
-3. **Medir en el punto donde ocurre el trabajo.** Usa el modelo y los tokens
-   informados en el mismo flujo. Mide el tiempo total con un reloj monotónico
-   y muestra «No disponible» cuando el proveedor omite el conteo. La
-   instrumentación no hace una segunda llamada ni expone credenciales.
-4. **Probar el comportamiento y conservar la evidencia.** Simula los eventos
-   HTTP de ambos SDK y comprueba el panel con el cliente de pruebas de
-   Streamlit. Incluye flujos completos, truncados, interrumpidos y sin
-   métricas de tokens. Ejecuta `uv run --locked pytest -q` y vincula el
-   commit exacto con la ejecución de CI correspondiente.
-
-## Que es CAG y por que lo usamos
-
-CAG (Cache Augmented Generation) es un patron de arquitectura donde el contexto relevante se inyecta directamente en el prompt del LLM como texto estatico. En esta fase del proyecto, las estimaciones de referencia se incluyen como ejemplos dentro del prompt del sistema, sin necesidad de una base de datos vectorial ni busqueda semantica.
-
-Este enfoque es ideal para empezar porque:
-- Es simple de implementar y depurar
-- No requiere infraestructura adicional (ni embeddings, ni vector stores)
-- Funciona bien cuando el volumen de contexto es manejable (pocos ejemplos)
-
-En modulos posteriores del master, este servicio evolucionara a una arquitectura **RAG** (Retrieval Augmented Generation) con base de datos vectorial para manejar un volumen mayor de ejemplos.
-
-## Requisitos previos
-
-- **Docker** y **Docker Compose** instalados
-- Una **API key** de OpenAI o Anthropic
-- Python **NO** es necesario localmente — todo se ejecuta dentro del contenedor
-
-## Inicio rapido con Docker (recomendado)
-
-1. Clonar el repositorio y entrar al directorio:
-   ```bash
-   cd estimator
-   ```
-
-2. Copiar el archivo de variables de entorno y configurar las API keys:
-   ```bash
-   cp .env.example .env
-   # Completar los ajustes descritos abajo y la clave del proveedor elegido.
-   ```
-
-3. Construir y levantar el servicio:
-   ```bash
-   docker compose up --build
-   ```
-
-4. El servicio estara disponible en `http://localhost:8000`
-
-## Alternativa: ejecucion local sin Docker
-
-Desde `estimator/`, usa Python 3.11 o superior y uv. Al copiar la plantilla vacía,
-completa los cuatro ajustes de desarrollo con estos valores:
-
-```dotenv
-LLM_PROVIDER=openai
-LLM_MODEL=gpt-4o-mini
-APP_ENV=development
-LOG_LEVEL=DEBUG
-```
-
-En el ejercicio usamos Infisical para inyectar las claves. Con la carpeta vinculada
-al proyecto y la sesión de Infisical iniciada, el arranque en PowerShell es:
-
-```powershell
-uv sync --locked
-infisical run --env=dev --path=/ -- uv run uvicorn app.main:app --reload
-```
-
-Este comando inicia la aplicación habitual. El botón de envío en Swagger y el
-ejemplo de curl de abajo usan el proveedor configurado. Para el ensayo de
-ContadorIA con la respuesta guardada, usa los comandos de la sección siguiente.
-Para la alternativa con la clave del proveedor en el archivo local `.env`:
-
-```bash
-uv sync
-# Configurar .env con tus API keys
-uv run uvicorn app.main:app --reload
-```
-
-## Probar el servicio
-
-### Repetir el Paso 7 de ContadorIA sin coste de modelo
-
-Desde `estimator/`, los mismos controles que utiliza el workflow se ejecutan así:
+Se necesita [uv](https://docs.astral.sh/uv/) y Python 3.11. Desde la raíz del repositorio, en la rama `pre-session-04`, ejecuta estos comandos.
 
 ```sh
+cd estimator
 uv sync --locked --python 3.11
-uv run --locked pytest -v
+uv run --locked pytest -q
 ```
 
-Para ver únicamente el intercambio HTTP y sus registros, ejecuta
-`uv run --locked pytest -v -s tests/test_contadoria_http.py`. La prueba arranca
-Uvicorn con recarga en un puerto local libre y envía la
-[transcripción anonimizada](tests/fixtures/transcripcion_anonimizada_servicios_contables.json)
-por HTTP. El SDK usa una clave ficticia y se conecta a otro puerto local que
-reproduce la [respuesta del Paso 4](tests/fixtures/respuesta_contadoria_paso4.json).
-La prueba comprueba salud, Swagger, el contrato publicado, la transcripción y los
-ejemplos recibidos por el simulador, y la igualdad de toda la respuesta JSON.
-Al finalizar cierra ambos servidores de prueba. No requiere cuenta de OpenAI ni de Infisical.
+Las pruebas funcionan sin credenciales reales ni consumo de créditos.
+La prueba de integración levanta Uvicorn y un servidor que reproduce una respuesta
+guardada en dos puertos locales libres de `127.0.0.1`. Ambos se cierran al terminar.
+GitHub Actions ejecuta la suite en cada push y pull request.
 
-El [workflow de GitHub Actions](../.github/workflows/estimator.yml) también valida
-la estructura de carpetas y archivos, la plantilla y la lectura de una clave ficticia
-desde un archivo temporal. Las pruebas locales funcionan sin guardar claves reales.
-Los 1.905 tokens del archivo corresponden al Paso 4. Las once partidas suman 208 horas
-y 13.000 EUR, aunque el modelo escribió 288 horas y 18.000 EUR en sus totales.
+Para comprobar solo las plantillas, ejecuta la primera línea. Las dos siguientes
+revisan el código y su formato.
 
-### Enviar una petición al proveedor configurado
-
-```bash
-curl -X POST http://localhost:8000/api/v1/estimate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "transcription": "The client wants to build a mobile app for managing restaurant reservations. They need user registration, a restaurant search with filters by cuisine and location, a real-time reservation system with availability checking, push notifications for reservation confirmations and reminders, and an admin panel for restaurant owners to manage their listings and view analytics."
-  }'
+```sh
+uv run --locked pytest -q tests/test_prompts.py
+uv run --locked ruff check app tests streamlit_app.py
+uv run --locked ruff format --check app tests streamlit_app.py
 ```
 
-## Estructura del proyecto
+## Levantar la API y el formulario
 
-```
-estimator/
-├── app/
-│   ├── main.py            # Aplicacion FastAPI, health check, CORS
-│   ├── config.py           # Configuracion con Pydantic Settings
-│   ├── routers/
-│   │   └── estimations.py  # Endpoint POST /api/v1/estimate
-│   ├── services/
-│   │   └── llm_service.py  # Logica de negocio, llamadas al LLM
-│   ├── schemas/
-│   │   └── estimation.py   # Modelos Pydantic (request/response)
-│   └── context/
-│       └── examples.py     # Ejemplos de estimacion (contexto CAG)
-├── tests/
-│   └── test_health.py      # Tests basicos
-├── Dockerfile              # Build multi-stage con uv
-├── docker-compose.yml      # Configuracion para desarrollo local
-└── pyproject.toml          # Dependencias y configuracion
+En la primera terminal, dentro de `estimator/`, configura el proveedor en el
+entorno del proceso de FastAPI. Al arrancar, FastAPI comprueba que esté
+presente la clave del proveedor elegido. Inyecta esa clave
+desde el gestor de secretos. En este proyecto se usa la API REST de Infisical
+con Universal Auth. El formulario solo necesita la dirección del servicio.
+
+| Proveedor | `LLM_PROVIDER` | `LLM_MODEL` de ejemplo | Clave requerida |
+| --- | --- | --- | --- |
+| OpenAI (predeterminado) | `openai` | `gpt-4o-mini` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic` | `claude-haiku-4-5-20251001` | `ANTHROPIC_API_KEY` |
+
+Con OpenAI, el modelo y el proveedor ya tienen los valores de la tabla.
+Para Anthropic configura también ambos valores. Inicia el servicio.
+
+```sh
+uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-## Documentacion interactiva
+Abre [salud del servicio](http://127.0.0.1:8000/health) y comprueba que
+`status` sea `healthy`. En [Swagger UI](http://127.0.0.1:8000/docs)
+puedes inspeccionar el contrato y probar la operación directamente.
 
-Con el servicio corriendo, accede a la documentacion Swagger UI en:
+En una segunda terminal, también desde `estimator/`, levanta la interfaz.
 
-- **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
-- **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
+```sh
+uv run --locked streamlit run streamlit_app.py --server.address 127.0.0.1
+```
 
----
+Abre [el formulario](http://127.0.0.1:8501). Si la API escucha en otro puerto,
+define `ESTIMATOR_API_BASE_URL` con su URL base, sin la ruta del endpoint.
+Cada envío válido solicita una estimación al proveedor configurado.
 
-> Este proyecto forma parte del **Master en AI Engineering** y servira como base para evolucionar hacia una arquitectura RAG con base de datos vectorial en modulos posteriores.
+## Ejemplo reproducible · Biblioteca Lumbre
+
+Pega esta descripción ficticia, selecciona **Herramienta interna**, **Intermedio**
+y **Tabla por fases**, y pulsa **Generar estimación**.
+
+> Biblioteca Lumbre necesita un catálogo de libros con búsqueda por autor y exportación a CSV. Considerar 6 h de catálogo, 10 h de búsqueda y 4 h de exportación a 62,50 EUR/h.
+
+El control aritmético es (6 + 10 + 4) × 62,50 = **1.250 EUR**. La captura
+corresponde a una ejecución de Streamlit y FastAPI con una respuesta simulada
+localmente. Con un modelo real, el texto puede variar.
+
+![Formulario de Lumbre con las tres partidas, el total de 20 horas y la versión v1](docs/estimador-lumbre.png)
+
+## Contrato de la API
+
+`POST /api/v1/estimate` acepta JSON. Ejemplo de los cuatro campos obligatorios.
+
+```json
+{
+  "description": "La biblioteca Lumbre necesita buscar libros por autor y exportar el catálogo a CSV.",
+  "project_type": "internal_tool",
+  "detail_level": "medium",
+  "output_format": "phases_table"
+}
+```
+
+| Campo | Valores admitidos |
+| --- | --- |
+| `description` | De 20 a 2.000 caracteres después de quitar espacios exteriores |
+| `project_type` | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` |
+| `detail_level` | `summary`, `medium`, `detailed` |
+| `output_format` | `phases_table`, `line_items`, `narrative` |
+
+Ejemplo abreviado de respuesta HTTP 200. El presupuesto se entrega como texto libre.
+
+```json
+{
+  "text": "Estimación de Biblioteca Lumbre. Desarrollo y pruebas en una semana.",
+  "prompt_version": "v1"
+}
+```
+
+FastAPI responde con **422** si faltan campos, la versión es desconocida o los
+valores incumplen el contrato. Una respuesta vacía o truncada del proveedor o
+un fallo de su API produce **502**. El formulario conserva los datos para reintentar.
+
+## Plantillas y extensiones optativas
+
+En [estimation/v1](app/prompts/estimation/v1/), `system.j2` define el rol,
+el formato y el nivel de detalle. Incluye dos presupuestos de ejemplo mediante
+`examples.j2`. La descripción se inserta en el bloque `project_description`
+de `user.j2`. El [cargador](app/prompts/loader.py) usa `StrictUndefined` y
+devuelve los mensajes por separado para OpenAI y Anthropic.
+
+- **Versionado.** El formulario usa `v1`. En Swagger, prueba la misma entrada con
+  `POST /api/v1/estimate?prompt_version=v2`. La [segunda versión](app/prompts/estimation/v2/system.j2)
+  reutiliza las reglas de cálculo y pide abrir con inversión y plazo para una audiencia comercial.
+- **Proyectos de referencia.** La API admite el campo opcional `reference_projects` con
+  hasta cinco proyectos. Por ejemplo, agrega `"reference_projects": [{"name": "Videoteca", "description": "Exportar el catálogo a CSV", "hours": 12}]`
+  al cuerpo de la petición. La plantilla recorre estas referencias en el mensaje de usuario.
+- **Trazabilidad.** El evento `prompt_rendered` registra la versión y el hash SHA-256
+  de los dos mensajes renderizados. Permite comparar dos ejecuciones sin registrar sus textos.
+
+Las [pruebas de plantillas](tests/test_prompts.py) verifican la descripción literal,
+los cambios de formato, los supuestos por fase, la ausencia de variables,
+el cambio de versión, las referencias y la huella del contenido. Las
+[pruebas del formulario](tests/test_form.py) comprueban el envío, el aislamiento de
+sesiones y los reintentos. La [prueba HTTP](tests/test_contadoria_http.py) recorre
+la ruta real hasta un simulador local del proveedor.
