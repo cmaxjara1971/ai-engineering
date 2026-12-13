@@ -2,9 +2,9 @@
 
 import json
 import os
-import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -12,8 +12,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import httpx
-
-from app.context.examples import ESTIMATION_EXAMPLES
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -79,14 +77,11 @@ def estimator_server(provider_url):
         UVICORN_PORT=str(port),
         UVICORN_HOST="127.0.0.1",
         NO_PROXY="127.0.0.1,localhost",
-        UV_OFFLINE="1",
-        UV_LOCKED="1",
     )
     process = subprocess.Popen(
-        ["uv", "run", "uvicorn", "app.main:app", "--reload"],
+        [sys.executable, "-m", "uvicorn", "app.main:app"],
         cwd=ROOT,
         env=env,
-        start_new_session=os.name != "nt",
     )
     try:
         with httpx.Client(
@@ -108,10 +103,7 @@ def estimator_server(provider_url):
             yield client
     finally:
         if process.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=True)
-            else:
-                os.killpg(process.pid, signal.SIGTERM)
+            process.terminate()
             process.wait(timeout=15)
 
 
@@ -127,14 +119,19 @@ def test_contadoria_por_http():
         contract = client.get("/openapi.json")
         contract.raise_for_status()
         assert "post" in contract.json()["paths"]["/api/v1/estimate"]
-        response = client.post("/api/v1/estimate", json=entry)
+        form = {
+            "description": entry["transcription"],
+            "project_type": "web_saas",
+            "detail_level": "detailed",
+            "output_format": "line_items",
+        }
+        response = client.post("/api/v1/estimate", json=form)
         assert response.status_code == 200
-        assert response.json() == saved
+        assert response.json() == {"text": saved["estimation"], "prompt_version": "v1"}
     assert len(requests) == 1
     system, user = requests[0]["messages"]
     assert system["role"] == "system"
-    assert user == {"role": "user", "content": entry["transcription"]}
-    assert len(ESTIMATION_EXAMPLES) >= 2
-    for example in ESTIMATION_EXAMPLES:
-        assert example["meeting_summary"] in system["content"]
-        assert example["estimation"].strip() in system["content"]
+    assert "web_saas" in system["content"] and "line_items" in system["content"]
+    assert entry["transcription"] not in system["content"]
+    assert user["role"] == "user"
+    assert entry["transcription"].strip() in user["content"]

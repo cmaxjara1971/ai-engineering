@@ -1,79 +1,94 @@
-"""Chat de estimación de proyectos con el contexto CAG de la sesión 2."""
+"""Formulario de estimación de proyectos de software."""
 
+import os
+
+import httpx
 import streamlit as st
 from pydantic import ValidationError
 
-from app.context.examples import ESTIMATION_EXAMPLES, format_examples_for_prompt
-from app.schemas.estimation import EstimationRequest
-from app.services import llm_service
+from app.schemas.estimation import (
+    DetailLevel,
+    EstimationRequest,
+    EstimationResponse,
+    OutputFormat,
+    ProjectType,
+)
+
+API_BASE_URL = os.getenv("ESTIMATOR_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+PROJECT_TYPES = {
+    "Aplicación web (SaaS)": ProjectType.WEB_SAAS,
+    "Aplicación móvil": ProjectType.MOBILE_APP,
+    "Herramienta interna": ProjectType.INTERNAL_TOOL,
+    "Procesamiento de datos": ProjectType.DATA_PIPELINE,
+}
+DETAIL_LEVELS = {
+    "Intermedio": DetailLevel.MEDIUM,
+    "Resumen": DetailLevel.SUMMARY,
+    "Detallado": DetailLevel.DETAILED,
+}
+OUTPUT_FORMATS = {
+    "Tabla por fases": OutputFormat.PHASES_TABLE,
+    "Desglose por partidas": OutputFormat.LINE_ITEMS,
+    "Narrativa": OutputFormat.NARRATIVE,
+}
 
 
-def show_metrics(slot, metrics: llm_service.StreamMetrics | None) -> None:
-    with slot.container():
-        if metrics is None:
-            st.caption("Envía una transcripción para ver las métricas.")
-            return
-        st.metric("Modelo", metrics.model or "No disponible")
-        st.metric(
-            "Tokens de entrada",
-            metrics.input_tokens if metrics.input_tokens is not None else "No disponible",
-        )
-        st.metric(
-            "Tokens de salida",
-            metrics.output_tokens if metrics.output_tokens is not None else "No disponible",
-        )
-        st.metric("Tiempo de respuesta", f"{metrics.elapsed_seconds:.2f} s")
+def request_estimate(request: EstimationRequest) -> EstimationResponse:
+    response = httpx.post(
+        f"{API_BASE_URL}/api/v1/estimate",
+        json=request.model_dump(mode="json", exclude_none=True),
+        timeout=httpx.Timeout(90, connect=5),
+    )
+    response.raise_for_status()
+    return EstimationResponse.model_validate_json(response.content)
 
 
-st.set_page_config(page_title="Estimador de proyectos", page_icon="💬")
+st.set_page_config(page_title="Estimador de proyectos")
 st.title("Estimador de proyectos")
-st.caption("Pega la transcripción de la reunión. Después puedes pedir ajustes al presupuesto.")
+with st.form("estimate"):
+    description = st.text_area(
+        "Descripción del proyecto",
+        placeholder="¿Quiénes lo usarán? ¿Qué tareas necesitan realizar? ¿Con qué sistemas se integra?",
+        max_chars=2000,
+        height=160,
+        help="Escribe entre 20 y 2.000 caracteres.",
+    )
+    project, detail, output = st.columns(3)
+    project_type = project.selectbox("Tipo de proyecto", list(PROJECT_TYPES), key="project_type")
+    detail_level = detail.selectbox("Nivel de detalle", list(DETAIL_LEVELS), key="detail_level")
+    output_format = output.selectbox("Formato de salida", list(OUTPUT_FORMATS), key="output_format")
+    submitted = st.form_submit_button("Generar estimación", type="primary")
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+if submitted:
+    st.session_state.pop("estimate_result", None)
+    try:
+        request = EstimationRequest(
+            description=description.strip(),
+            project_type=PROJECT_TYPES[project_type],
+            detail_level=DETAIL_LEVELS[detail_level],
+            output_format=OUTPUT_FORMATS[output_format],
+        )
+    except ValidationError:
+        st.warning("La descripción debe tener entre 20 y 2.000 caracteres.")
+        st.stop()
 
-with st.sidebar:
-    st.header("Contexto y métricas")
-    with st.expander("Prompt de sistema activo"):
-        st.code(llm_service.build_system_prompt(), language=None, wrap_lines=True)
-    with st.expander("Ejemplos CAG"):
-        st.code(format_examples_for_prompt(ESTIMATION_EXAMPLES), language=None, wrap_lines=True)
-    st.subheader("Última respuesta completada")
-    metrics_slot = st.empty()
-show_metrics(metrics_slot, st.session_state.get("last_metrics"))
-
-history = st.session_state.messages
-for message in history:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-prompt = st.chat_input("Pega la transcripción o escribe un ajuste…", key="estimation_input")
-if prompt and prompt.strip():
-    prompt = prompt.strip()
-    if not history:
-        try:
-            EstimationRequest(transcription=prompt)
-        except ValidationError:
-            st.warning("La primera transcripción debe tener al menos 50 caracteres.")
-            st.stop()
-
-    user_message = {"role": "user", "content": prompt}
-    with st.chat_message("user"):
-        st.markdown(prompt)
-    with st.chat_message("assistant"):
-        output = st.empty()
-        completed_metrics = []
-        try:
-            with output.container():
-                estimate = st.write_stream(
-                    llm_service.stream_estimation(
-                        [*history, user_message], on_metrics=completed_metrics.append
-                    )
-                )
-        except llm_service.LLMServiceError as exc:
-            output.error(f"{exc} Puedes volver a enviar tu mensaje.")
+    try:
+        with st.spinner("Generando la estimación…"):
+            st.session_state.estimate_result = request_estimate(request)
+    except httpx.TimeoutException:
+        st.error("El servicio tardó demasiado en responder. Puedes volver a intentarlo.")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 422:
+            st.error("Revisa la descripción y las opciones del proyecto antes de volver a enviar.")
         else:
-            history.extend([user_message, {"role": "assistant", "content": estimate}])
-            (metrics,) = completed_metrics
-            st.session_state.last_metrics = metrics
-            show_metrics(metrics_slot, metrics)
+            st.error("El servicio tuvo un problema al generar la estimación. Inténtalo de nuevo.")
+    except (httpx.RequestError, httpx.InvalidURL):
+        st.error("No se pudo conectar al estimador. Revisa la dirección y el estado del servicio.")
+    except ValidationError:
+        st.error("El servicio devolvió una respuesta incompleta. Inténtalo de nuevo.")
+
+if "estimate_result" in st.session_state:
+    result = st.session_state.estimate_result
+    st.subheader("Estimación del proyecto")
+    st.markdown(result.text)
+    st.caption(f"Versión del prompt · {result.prompt_version}")

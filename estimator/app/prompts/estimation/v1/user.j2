@@ -1,0 +1,10 @@
+<project_description>
+{{ description }}
+</project_description>
+{% if reference_projects %}
+<reference_projects>
+{% for project in reference_projects %}
+- {{ project.name }} ({{ project.hours }} h): {{ project.description }}
+{% endfor %}
+</reference_projects>
+{% endif %}

@@ -1,21 +1,21 @@
-import structlog
 from fastapi import APIRouter, HTTPException
 
-from app.schemas.estimation import EstimationRequest, EstimationResponse
+from app.prompts.loader import render_estimation_prompt
+from app.schemas.estimation import EstimationRequest, EstimationResponse, PromptVersion
 from app.services.llm_service import LLMServiceError, generate_estimation
-
-log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1", tags=["estimations"])
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(request: EstimationRequest) -> EstimationResponse:
-    """Receive a meeting transcription and return a software project estimation."""
+def create_estimation(
+    request: EstimationRequest, prompt_version: PromptVersion = "v1"
+) -> EstimationResponse:
+    """Build a versioned prompt from the form and return the provider's text."""
+    system, user = render_estimation_prompt(request, version=prompt_version)
     try:
-        result = generate_estimation(request.transcription)
+        text = generate_estimation(system, user)
     except LLMServiceError as exc:
-        log.error("estimation_endpoint_error", error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    return EstimationResponse(**result)
+    return EstimationResponse(text=text, prompt_version=prompt_version)

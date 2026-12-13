@@ -1,6 +1,6 @@
-import structlog
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -45,8 +45,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Software Estimation CAG Service",
-    description="AI-powered software estimation service using Cache Augmented Generation architecture",
+    title="Estimador de proyectos de software",
+    description="Formulario tipado y plantillas versionadas para estimar proyectos de software.",
     version="0.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
